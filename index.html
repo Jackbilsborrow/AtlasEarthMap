@@ -67,6 +67,8 @@ const sb = createClient(
   'sb_publishable_CODqyzUCfBuINaHFZpKRvg__EbKxH6X'
 );
 
+const REDIRECT_TO = 'https://jackbilsborrow.github.io/AtlasEarthMap/';
+
 const TYPES = {
   mayor:     {label:'Mayor', smooth:0.00005, zoom:10, z:430},
   governor:  {label:'Governor', smooth:0.001, zoom:5, z:420},
@@ -200,7 +202,6 @@ async function signedIn() {
   const saved = await pull();
   const last = load('ae-user', null);
   if (!(last === user.id && load('ae-dirty', false))) {
-    // Anything made before there were accounts joins the first account that logs in
     const extra = last ? [] : owned.filter(o => !saved.owned.some(s => s.id === o.id));
     owned = saved.owned.concat(extra);
     for (const k in TYPES) {
@@ -236,10 +237,14 @@ $('login').onsubmit = async e => {
   $('gate-status').textContent = 'Working…';
   try {
     if (action === 'register') {
-      const { data, error } = await sb.auth.signUp({ email, password });
+      const { data, error } = await sb.auth.signUp({
+        email,
+        password,
+        options: { emailRedirectTo: REDIRECT_TO }
+      });
       if (error) { $('gate-status').textContent = explain(error.message); return; }
       if (!data.session) {
-        $('gate-status').textContent = 'Account created. Open the link we emailed you, then log in.';
+        $('gate-status').textContent = 'Account created. Check your email and click the link, then log in.';
         return;
       }
     } else {
@@ -256,6 +261,7 @@ $('login').onsubmit = async e => {
 
 sb.auth.onAuthStateChange(event => {
   if (event === 'SIGNED_OUT') { user = null; $('gate').hidden = false; }
+  if (event === 'SIGNED_IN') signedIn().catch(() => {});
 });
 
 $('logout').onclick = async () => {
