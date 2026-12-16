@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Atlas Earth territory</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=Barlow+Semi+Condensed:wght@700&display=swap">
+<style>
+:root{color-scheme:light;--bg:#eef2f0;--ink:#14231f;--muted:#566963;--field:#fff;--line:#c5d1cc;--mayor:#00a86b;--governor:#7a4dff;--president:#ff8a00}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#10201d;--ink:#e8f3ee;--muted:#93aaa2;--field:#19302b;--line:#2e4a43}
+.leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.85) saturate(.6)}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 Barlow,system-ui,sans-serif;display:grid;grid-template-columns:360px 1fr;height:100vh}
+aside{overflow-y:auto;padding:18px}
+h1{font:700 30px/1 "Barlow Semi Condensed",sans-serif;margin:0 0 14px}
+h2{font-size:16px;margin:20px 0 6px}
+p{color:var(--muted);margin:6px 0}
+input,select,button{font:inherit;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:6px;padding:8px}
+input[type=color]{width:34px;height:28px;padding:2px}
+button{cursor:pointer}
+.row{display:flex;gap:6px;margin-bottom:6px;align-items:center}
+.row>.grow{flex:1;min-width:0;text-align:left}
+small{display:block;color:var(--muted)}
+#map{height:100%;background:var(--bg)}
+path.lit-mayor{filter:drop-shadow(0 0 5px var(--mayor))}
+path.lit-governor{filter:drop-shadow(0 0 5px var(--governor))}
+path.lit-president{filter:drop-shadow(0 0 5px var(--president))}
+@media(max-width:700px){body{grid-template-columns:1fr;grid-template-rows:55vh auto;height:auto}aside{order:2}}
+</style>
+</head>
+<body>
+<aside>
+  <h1>My territory</h1>
+  <div id="key"></div>
+  <h2>Add a title</h2>
+  <div class="row"><select id="title" class="grow"></select></div>
+  <form class="row" id="form"><input id="q" class="grow" placeholder="e.g. Preston" required><button>Search</button></form>
+  <p id="status">Search a name, or click the map to find the area there.</p>
+  <div id="results"></div>
+  <h2>What I own</h2>
+  <div id="owned"></div>
+  <h2>Backup</h2>
+  <div class="row"><button id="export">Export backup</button><input type="file" id="import" class="grow" accept=".json"></div>
+</aside>
+<main id="map"></main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const TYPES = {
+  mayor:     {label:'Mayor', smooth:0.00005, zoom:10, z:430},
+  governor:  {label:'Governor', smooth:0.001, zoom:5, z:420},
+  president: {label:'President / Prime Minister', smooth:0.01, zoom:3, z:410}
+};
+const $ = id => document.getElementById(id);
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch { return d; } };
+const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { $('status').textContent = 'Browser storage is full. Use Export backup so you don’t lose this.'; } };
+let owned = load('ae-owned', []), preview = null, lastCall = 0;
+const colours = load('ae-colours', {});
+
+const map = L.map('map').setView([54, -2.5], 6);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom:19, attribution:'© OpenStreetMap contributors'}).addTo(map);
+for (const [k, t] of Object.entries(TYPES)) map.createPane(k).style.zIndex = t.z;
+const layer = L.layerGroup().addTo(map);
+
+const colour = k => getComputedStyle(document.documentElement).getPropertyValue('--' + k).trim();
+const shape = (item, extra) => L.geoJSON(item.geojson, {pane:item.title, style:{color:colour(item.title), weight:2, fillOpacity:.35, className:'lit-' + item.title, ...extra}});
+
+function draw() {
+  layer.clearLayers();
+  $('owned').replaceChildren();
+  for (const item of owned) {
+    const s = shape(item).bindTooltip(el('span', TYPES[item.title].label + ' of ' + item.name), {sticky:true}).addTo(layer);
+    const row = el('div', '', 'row'), go = el('button', item.name, 'grow'), del = el('button', 'Remove');
+    go.append(el('small', TYPES[item.title].label));
+    go.style.borderLeft = '6px solid var(--' + item.title + ')';
+    go.onclick = () => map.fitBounds(s.getBounds());
+    del.onclick = () => { owned = owned.filter(o => o !== item); store('ae-owned', owned); draw(); };
+    row.append(go, del);
+    $('owned').append(row);
+  }
+  if (!owned.length) $('owned').append(el('p', 'Nothing yet. Add your first title above.'));
+  for (const k in TYPES) $('count-' + k).textContent = owned.filter(o => o.title === k).length;
+}
+
+for (const [k, t] of Object.entries(TYPES)) {
+  $('title').add(new Option(t.label, k));
+  if (colours[k]) document.documentElement.style.setProperty('--' + k, colours[k]);
+  const row = el('div', '', 'row'), pick = el('input'), count = el('strong', '0');
+  pick.type = 'color'; pick.value = colour(k); pick.setAttribute('aria-label', t.label + ' colour');
+  pick.oninput = () => { colours[k] = pick.value; document.documentElement.style.setProperty('--' + k, pick.value); store('ae-colours', colours); draw(); };
+  count.id = 'count-' + k;
+  row.append(pick, el('span', t.label, 'grow'), count);
+  $('key').append(row);
+}
+
+async function lookup(path, params) {
+  if (Date.now() - lastCall < 1100) return;
+  lastCall = Date.now();
+  const title = $('title').value;
+  $('status').textContent = 'Searching…';
+  $('results').replaceChildren();
+  try {
+    const query = new URLSearchParams({format:'jsonv2', polygon_geojson:1, polygon_threshold:TYPES[title].smooth, 'accept-language':'en', ...params});
+    const res = await fetch('https://nominatim.openstreetmap.org/' + path + '?' + query);
+    if (!res.ok) throw new Error(res.status);
+    const found = [].concat(await res.json()).filter(r => r.geojson && r.geojson.type.includes('Polygon'));
+    $('status').textContent = found.length ? 'Tap a result to preview it, then add it.' : 'No boundary found. Try a fuller name, such as “Preston, Lancashire”.';
+    for (const r of found) {
+      const item = {id:title + r.osm_type + r.osm_id, title, name:r.name || r.display_name.split(',')[0], geojson:r.geojson};
+      const row = el('div', '', 'row'), see = el('button', r.display_name, 'grow'), add = el('button', 'Add');
+      see.append(el('small', (r.addresstype || r.type) + ' boundary'));
+      const show = () => { if (preview) preview.remove(); preview = shape(item, {dashArray:'6 6', fillOpacity:.15}).addTo(map); map.fitBounds(preview.getBounds()); };
+      see.onclick = show;
+      add.onclick = () => {
+        if (!owned.some(o => o.id === item.id)) owned.push(item);
+        store('ae-owned', owned); draw(); show(); preview.remove();
+        $('results').replaceChildren(); $('status').textContent = item.name + ' added.';
+      };
+      row.append(see, add);
+      $('results').append(row);
+    }
+  } catch {
+    $('status').textContent = 'The map search didn’t respond. Check you opened this through localhost, wait a few seconds and try again.';
+  }
+}
+
+$('form').onsubmit = e => { e.preventDefault(); lookup('search', {q:$('q').value, limit:8}); };
+map.on('click', e => lookup('reverse', {lat:e.latlng.lat, lon:e.latlng.wrap().lng, zoom:TYPES[$('title').value].zoom}));
+$('export').onclick = () => {
+  const a = el('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(owned)], {type:'application/json'}));
+  a.download = 'atlas_territory_backup.json';
+  a.click();
+};
+$('import').onchange = async e => {
+  try {
+    for (const item of JSON.parse(await e.target.files[0].text()))
+      if (TYPES[item.title] && item.geojson && !owned.some(o => o.id === item.id)) owned.push(item);
+    store('ae-owned', owned); draw();
+  } catch { $('status').textContent = 'That file isn’t a backup from this page.'; }
+};
+draw();
+</script>
+</body>
+</html>
