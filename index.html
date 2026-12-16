@@ -36,8 +36,8 @@ path.lit-president{filter:drop-shadow(0 0 5px var(--president))}
 <div id="gate">
   <form id="login">
     <h1>My territory</h1>
-    <input id="name" placeholder="Username" aria-label="Username" autocomplete="username" required>
-    <input id="password" type="password" placeholder="Password (8+ characters)" aria-label="Password" autocomplete="current-password" required>
+    <input id="email" type="email" placeholder="Email" aria-label="Email" autocomplete="username" required>
+    <input id="password" type="password" placeholder="Password (8+ characters)" aria-label="Password" autocomplete="current-password" minlength="8" required>
     <button value="login">Log in</button>
     <button value="register">Create account</button>
     <p id="gate-status" role="alert"></p>
@@ -59,7 +59,14 @@ path.lit-president{filter:drop-shadow(0 0 5px var(--president))}
 </aside>
 <main id="map"></main>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script>
+<script type="module">
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+
+const sb = createClient(
+  'https://iylnpldvpnkgkcpbmmqv.supabase.co',
+  'sb_publishable_CODqyzUCfBuINaHFZpKRvg__EbKxH6X'
+);
+
 const TYPES = {
   mayor:     {label:'Mayor', smooth:0.00005, zoom:10, z:430},
   governor:  {label:'Governor', smooth:0.001, zoom:5, z:420},
@@ -69,9 +76,9 @@ const $ = id => document.getElementById(id);
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch { return d; } };
 const keep = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
-let user = null, saving = Promise.resolve();
-const store = (k, v) => { keep(k, v); keep('ae-dirty', true); saving = saving.then(push); };
-const api = (path, data) => fetch('/api/' + path, data && {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
+
+let user = null, saving = Promise.resolve(), revision = 0;
+const store = (k, v) => { keep(k, v); revision++; keep('ae-dirty', true); saving = saving.then(push); };
 let owned = load('ae-owned', []), preview = null, lastCall = 0;
 const colours = load('ae-colours', {});
 
@@ -139,7 +146,7 @@ async function lookup(path, params) {
       $('results').append(row);
     }
   } catch {
-    $('status').textContent = 'The map search didn’t respond. Check you opened this through localhost, wait a few seconds and try again.';
+    $('status').textContent = 'The map search didn’t respond. Wait a few seconds and try again.';
   }
 }
 
@@ -158,24 +165,41 @@ $('import').onchange = async e => {
     store('ae-owned', owned); draw();
   } catch { $('status').textContent = 'That file isn’t a backup from this page.'; }
 };
+
+/* ---------------- accounts + saving (Supabase) ---------------- */
+
+async function pull() {
+  const { data, error } = await sb.from('territories')
+    .select('owned,colours').eq('user_id', user.id).maybeSingle();
+  if (error) throw error;
+  return { owned: (data && data.owned) || [], colours: (data && data.colours) || {} };
+}
+
 async function push() {
+  if (!user) return;
+  const at = revision;
   try {
-    const res = await api('data', {user, owned, colours});
-    if (res.status === 401) { $('gate').hidden = false; $('gate-status').textContent = 'Log in again to save your changes.'; }
-    if (!res.ok) throw new Error(res.status);
-    keep('ae-dirty', false);
-  } catch {
-    $('status').textContent = 'Not saved to your account yet. Check server.py is running.';
+    const { error } = await sb.from('territories').upsert(
+      { user_id: user.id, owned, colours, updated_at: new Date().toISOString() },
+      { onConflict: 'user_id' }
+    );
+    if (error) throw error;
+    if (revision === at) keep('ae-dirty', false);
+  } catch (err) {
+    keep('ae-dirty', true);
+    $('status').textContent = 'Not saved yet: ' + (err.message || 'network problem');
   }
 }
 
+window.addEventListener('online', () => { if (load('ae-dirty', false)) { revision++; saving = saving.then(push); } });
+
 async function signedIn() {
-  const res = await api('data');
-  if (!res.ok) return false;
-  const saved = await res.json();
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) return false;
+  user = session.user;
+  const saved = await pull();
   const last = load('ae-user', null);
-  user = saved.user;
-  if (!(last === user && load('ae-dirty', false))) {
+  if (!(last === user.id && load('ae-dirty', false))) {
     // Anything made before there were accounts joins the first account that logs in
     const extra = last ? [] : owned.filter(o => !saved.owned.some(s => s.id === o.id));
     owned = saved.owned.concat(extra);
@@ -186,36 +210,66 @@ async function signedIn() {
       $('pick-' + k).value = colour(k);
     }
     keep('ae-owned', owned); keep('ae-colours', colours);
-    if (extra.length) keep('ae-dirty', true);
+    if (extra.length) { revision++; keep('ae-dirty', true); }
     else keep('ae-dirty', !last && Object.keys(colours).length > 0);
   }
-  keep('ae-user', user);
-  $('who').textContent = 'Logged in as ' + user;
+  keep('ae-user', user.id);
+  $('who').textContent = user.email;
   $('gate').hidden = true;
   draw();
-  if (load('ae-dirty', false)) saving = saving.then(push);
+  if (load('ae-dirty', false)) { revision++; saving = saving.then(push); }
   return true;
 }
+
+const explain = m => {
+  const s = String(m || '').toLowerCase();
+  if (s.includes('invalid login')) return 'Wrong email or password.';
+  if (s.includes('already registered') || s.includes('already been registered')) return 'That email already has an account — use Log in instead.';
+  if (s.includes('email')) return 'Enter a valid email address.';
+  return m || 'Something went wrong.';
+};
 
 $('login').onsubmit = async e => {
   e.preventDefault();
   const action = e.submitter ? e.submitter.value : 'login';
+  const email = $('email').value.trim(), password = $('password').value;
+  $('gate-status').textContent = 'Working…';
   try {
-    const res = await api(action, {name:$('name').value, password:$('password').value});
-    if (!res.ok) { $('gate-status').textContent = (await res.json()).error; return; }
-    $('password').value = ''; $('gate-status').textContent = '';
-    await signedIn();
-  } catch { $('gate-status').textContent = 'Can’t reach the server. Run server.py and open http://localhost:8000.'; }
+    if (action === 'register') {
+      const { data, error } = await sb.auth.signUp({ email, password });
+      if (error) { $('gate-status').textContent = explain(error.message); return; }
+      if (!data.session) {
+        $('gate-status').textContent = 'Account created. Open the link we emailed you, then log in.';
+        return;
+      }
+    } else {
+      const { error } = await sb.auth.signInWithPassword({ email, password });
+      if (error) { $('gate-status').textContent = explain(error.message); return; }
+    }
+  } catch (err) {
+    $('gate-status').textContent = 'Can’t reach the account service: ' + (err.message || 'network error');
+    return;
+  }
+  $('password').value = ''; $('gate-status').textContent = '';
+  await signedIn();
 };
+
+sb.auth.onAuthStateChange(event => {
+  if (event === 'SIGNED_OUT') { user = null; $('gate').hidden = false; }
+});
+
 $('logout').onclick = async () => {
   saving = saving.then(push);
   await saving;
   if (load('ae-dirty', false)) return;
-  await api('logout', {});
+  await sb.auth.signOut();
   for (const k of ['ae-owned', 'ae-colours', 'ae-user', 'ae-dirty']) localStorage.removeItem(k);
   location.reload();
 };
-signedIn().catch(() => { $('gate-status').textContent = 'Run server.py, then open http://localhost:8000.'; });
+
+signedIn().catch(err => {
+  $('gate-status').textContent = 'Can’t reach the account service: ' + (err.message || 'network error');
+});
 </script>
 </body>
 </html>
